@@ -1,0 +1,51 @@
+@startuml
+!pragma layout elk
+skinparam backgroundColor white
+skinparam shadowing false
+skinparam defaultFontName SansSerif
+skinparam ArrowColor #455A64
+skinparam rectangle {
+ BackgroundColor #E3F2FD
+ BorderColor #1565C0
+}
+skinparam database {
+ BackgroundColor #E8F5E9
+ BorderColor #2E7D32
+}
+skinparam sequenceMessageAlign center
+title Вариант A — Notification Platform: RabbitMQ и worker-пулы
+top to bottom direction
+actor "Пользователь / поддержка\n[Person]" as user
+rectangle "Сервисы банка\n[External System]\nСобытие + source outbox" as bank #EEEEEE
+rectangle "FCM/APNs, SMS, email\n[External Systems]\nОтправка и receipts" as providers #EEEEEE
+rectangle "Устройство / телефон / почта\n[External Systems]\nПриём сообщения, app ACK" as device #EEEEEE
+rectangle "Мониторинг банка\n[External System]\nOTel / Prometheus / Grafana" as obs #EEEEEE
+rectangle "Notification Platform [Software System]" {
+ rectangle "Notification API\n[Container: Java / Spring Boot]\nПриём, настройки, receipt, статусы" as api
+ rectangle "Relay / Scheduler\n[Container: Java]\nOutbox publish и durable timers" as sched
+ queue "Task Broker\n[Container: RabbitMQ]\nQuorum: critical / service / marketing" as mq
+ rectangle "Delivery Workers\n[Container: Java]\nОтдельные пулы по типам\nОркестрация + адаптеры" as workers
+ database "Notification Store\n[Container: PostgreSQL 17 HA]\nLedger, attempts, preferences\noutbox, receipts, audit" as db
+}
+bank --> api : HTTPS: event_id\nповтор до durable ACK
+user --> api : HTTPS: настройки / история
+api --> db : SQL/TLS: notification + outbox\nconsent / receipt
+sched --> db : SQL/TLS: due tasks / outbox\nclaim / published
+sched --> mq : AMQP/TLS: task IDs\npublisher confirms
+mq --> workers : AMQP/TLS: задачи\nmanual ACK после commit
+workers --> db : SQL/TLS: state / policy\nnext step + outbox
+workers --> providers : HTTPS: send / reconcile\nattempt key
+providers --> device : Push / SMS / email
+providers --> api : HTTPS: signed receipt
+device --> api : HTTPS: push ACK
+api ..> obs : OTLP: traces / metrics
+workers ..> obs : OTLP: failures / latency
+sched ..> obs : OTLP: timer / outbox lag
+legend right
+  <b>C4 Container</b>
+  Person — пользователь
+  External System — внешняя система
+  Container — приложение или хранилище
+  Рамка — граница Notification Platform
+endlegend
+@enduml

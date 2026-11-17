@@ -1,0 +1,38 @@
+@startuml
+!pragma layout smetana
+skinparam backgroundColor white
+skinparam shadowing false
+skinparam defaultFontName SansSerif
+skinparam ArrowColor #455A64
+skinparam rectangle {
+ BackgroundColor #E3F2FD
+ BorderColor #1565C0
+}
+skinparam database {
+ BackgroundColor #E8F5E9
+ BorderColor #2E7D32
+}
+skinparam sequenceMessageAlign center
+title B — основной сценарий: PostgreSQL job → push ACK
+actor "Банк / source outbox" as src
+participant "Notification App" as api
+database "PostgreSQL + jobs" as db
+participant "Scheduler / Sender" as w
+participant "Push provider" as push
+participant "Приложение банка" as app
+src -> api : POST event_id / critical
+api -> db : TX: notification + SEND_PUSH job
+api --> src : 202 после durable commit
+loop Каждые 100 мс для critical
+ w -> db : SELECT due FOR UPDATE SKIP LOCKED\nTX: claim lease / attempt
+ db --> w : Job / generation
+end
+note right of w : Сетевой вызов вне транзакции
+w -> push : Send / stable attempt key
+push --> w : PROVIDER_ACCEPTED
+w -> db : TX: результат + due CHECK job
+push -> app : Доставка notification_id
+app -> api : Authenticated ACK
+api -> db : TX: dedup receipt + lock\nDELIVERED; suppress future jobs
+note over api,db : Durable jobs переживают рестарт scheduler.
+@enduml

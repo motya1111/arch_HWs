@@ -1,0 +1,43 @@
+@startuml
+!pragma layout smetana
+skinparam backgroundColor white
+skinparam shadowing false
+skinparam defaultFontName SansSerif
+skinparam ArrowColor #455A64
+skinparam rectangle {
+ BackgroundColor #E3F2FD
+ BorderColor #1565C0
+}
+skinparam database {
+ BackgroundColor #E8F5E9
+ BorderColor #2E7D32
+}
+skinparam sequenceMessageAlign center
+title A — основной сценарий: push подтверждён
+actor "Банк / source outbox" as src
+participant "Notification API" as api
+database "PostgreSQL" as db
+participant "Relay / Scheduler" as relay
+queue "RabbitMQ critical" as mq
+participant "Critical Worker" as w
+participant "Push provider" as push
+participant "Приложение банка" as app
+src -> api : POST event_id / user / critical type
+api -> db : TX: UNIQUE event + notification\n+ SEND_PUSH outbox
+note right of db : Commit на синхронный кворум
+api --> src : 202 ACCEPTED / notification_id
+relay -> db : Прочитать outbox
+relay -> mq : Persistent task / step_id
+mq --> relay : Publisher confirm
+relay -> db : published_at
+mq -> w : SEND_PUSH (at-least-once)
+w -> db : TX: проверить consent / state\nсоздать attempt + lease / due check
+w -> push : HTTPS send / attempt key
+push --> w : PROVIDER_ACCEPTED (не доставка)
+w -> db : Сохранить provider id / состояние
+w -> mq : ACK после commit
+push -> app : notification_id / безопасный текст
+app -> api : Authenticated delivered ACK / attempt_id
+api -> db : TX: dedup receipt + lock notification\nDELIVERED; подавить будущие attempts
+note over api,db : Receipt не доказывает прочтение человеком.
+@enduml

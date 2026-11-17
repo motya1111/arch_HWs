@@ -1,0 +1,41 @@
+@startuml
+!pragma layout smetana
+skinparam backgroundColor white
+skinparam shadowing false
+skinparam defaultFontName SansSerif
+skinparam ArrowColor #455A64
+skinparam rectangle {
+ BackgroundColor #E3F2FD
+ BorderColor #1565C0
+}
+skinparam database {
+ BackgroundColor #E8F5E9
+ BorderColor #2E7D32
+}
+skinparam sequenceMessageAlign center
+title B — failover: durable due job → SMS → DLR
+participant "Scheduler / Sender" as w
+database "PostgreSQL + jobs" as db
+participant "Push provider" as push
+participant "SMS provider" as sms
+participant "Notification App" as api
+participant "Приложение банка" as app
+w -> push : Send push / attempt key
+push --> w : Accepted
+w -> db : TX: result + CHECK_PUSH due t=2 с
+... Нет ACK; возможен перезапуск sender ...
+w -> db : SKIP LOCKED: due CHECK_PUSH\nlease / generation
+w -> push : Reconcile если поддерживается
+push --> w : UNKNOWN
+w -> db : TX: lock notification + version\nпроверить consent; SEND_SMS job
+w -> db : Claim SEND_SMS / lease\nпроверить не DELIVERED
+w -> sms : Send / stable attempt key, t≤5 с
+sms --> w : Accepted
+w -> db : TX: result + due CHECK_SMS job
+sms -> api : Signed delivered DLR
+api -> db : TX: receipt dedup + lock\nDELIVERED; suppress future jobs
+app -> api : Поздний push ACK
+api -> db : Записать; не запускать email
+note over w,db : Истёкшая lease требует сверки,\nно не доказывает отказ отправки.
+note over sms,app : Внешний дубль при UNKNOWN возможен.
+@enduml

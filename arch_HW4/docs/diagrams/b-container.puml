@@ -1,0 +1,45 @@
+@startuml
+!pragma layout elk
+skinparam backgroundColor white
+skinparam shadowing false
+skinparam defaultFontName SansSerif
+skinparam ArrowColor #455A64
+skinparam rectangle {
+ BackgroundColor #E3F2FD
+ BorderColor #1565C0
+}
+skinparam database {
+ BackgroundColor #E8F5E9
+ BorderColor #2E7D32
+}
+skinparam sequenceMessageAlign center
+title Вариант B — Notification Platform: PostgreSQL queue
+top to bottom direction
+actor "Пользователь / поддержка\n[Person]" as user
+rectangle "Сервисы банка\n[External System]\nСобытие + source outbox" as bank #EEEEEE
+rectangle "FCM/APNs, SMS, email\n[External Systems]\nОтправка и receipts" as providers #EEEEEE
+rectangle "Устройство / телефон / почта\n[External Systems]\nПриём сообщения, app ACK" as device #EEEEEE
+rectangle "Мониторинг банка\n[External System]\nOTel / Prometheus / Grafana" as obs #EEEEEE
+rectangle "Notification Platform [Software System]" {
+ rectangle "Notification App\n[Container: Java / Spring Boot]\nAPI, настройки, receipts, история" as api
+ rectangle "Scheduler / Sender\n[Container: Java, роль приложения]\nCritical / background executors\nПолитика + адаптеры" as sender
+ database "Store + Job Queue\n[Container: PostgreSQL 17 HA]\nLedger, due jobs, leases\npreferences, receipts, audit" as db
+}
+bank --> api : HTTPS: event_id\nповтор до durable ACK
+user --> api : HTTPS: настройки / история
+api --> db : SQL/TLS: notification + job\nconsent / receipt
+sender --> db : SQL/TLS: SKIP LOCKED / lease\n100ms critical poll; result + next job
+sender --> providers : HTTPS: send / reconcile\nвне DB transaction
+providers --> device : Push / SMS / email
+providers --> api : HTTPS: signed receipt
+device --> api : HTTPS: push ACK
+api ..> obs : OTLP: traces / metrics
+sender ..> obs : OTLP: due age / failures
+legend right
+  <b>C4 Container</b>
+  Person — пользователь
+  External System — внешняя система
+  Container — приложение или хранилище
+  Рамка — граница Notification Platform
+endlegend
+@enduml

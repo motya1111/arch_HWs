@@ -1,0 +1,53 @@
+@startuml
+!pragma layout smetana
+skinparam backgroundColor white
+skinparam shadowing false
+skinparam defaultFontName SansSerif
+skinparam ArrowColor #455A64
+skinparam rectangle {
+ BackgroundColor #E3F2FD
+ BorderColor #1565C0
+}
+skinparam database {
+ BackgroundColor #E8F5E9
+ BorderColor #2E7D32
+}
+skinparam sequenceMessageAlign center
+title A — failover: push UNKNOWN → SMS, поздний ACK
+participant "Critical Worker" as w
+database "PostgreSQL" as db
+participant "Push provider" as push
+participant "Relay / Scheduler" as relay
+queue "RabbitMQ critical" as mq
+participant "SMS provider" as sms
+participant "Notification API" as api
+participant "Приложение банка" as app
+w -> push : Send / stable attempt key
+push --> w : Accepted, но нет app ACK
+w -> db : PROVIDER_ACCEPTED; next_check_at
+... t=2 с: ACK не получен ...
+relay -> db : Claim due check / outbox
+relay -> mq : CHECK_PUSH / step_id
+mq --> relay : Confirm
+relay -> db : published_at
+mq -> w : Проверка попытки
+w -> push : Reconcile при поддержке API
+push --> w : UNKNOWN
+w -> db : TX: lock + проверить не DELIVERED\nSMS attempt + SEND_SMS outbox
+w -> mq : ACK check после commit
+relay -> db : Claim SEND_SMS outbox
+relay -> mq : SEND_SMS
+mq --> relay : Confirm
+relay -> db : published_at
+mq -> w : SEND_SMS
+w -> db : Проверить state / lease / consent
+w -> sms : Send / attempt key, t≤5 с
+sms --> w : Accepted / provider id
+w -> db : Результат + DLR check
+w -> mq : ACK после commit
+sms -> api : Signed delivered DLR
+api -> db : TX: receipt dedup + lock\nDELIVERED; suppress email
+app -> api : Поздний push ACK
+api -> db : Записать; уже DELIVERED\nне запускать новые sends
+note over sms,app : Уже отправленное SMS нельзя атомарно отменить.\nВозможен внешний дубль, приоритет — доставка.
+@enduml
