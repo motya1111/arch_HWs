@@ -1,0 +1,28 @@
+name: arch_HW5 — cinema analytics pipeline
+on:
+  push:
+    paths: ['arch_HW5/**', '.github/workflows/arch_HW5.yml']
+  pull_request:
+    paths: ['arch_HW5/**', '.github/workflows/arch_HW5.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    defaults:
+      run:
+        working-directory: arch_HW5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Build and verify real pipeline, metrics, Grafana and S3
+        run: sh scripts/test.sh
+      - name: Upload container logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: arch-HW5-container-logs
+          path: /tmp/arch-hw5-test.log
