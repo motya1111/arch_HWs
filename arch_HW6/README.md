@@ -24,7 +24,7 @@ curl -i http://localhost:8088/health
 | Readiness и метрики consumer | http://localhost:8088/health, http://localhost:8088/metrics |
 | Schema Registry | http://localhost:8089/subjects/warehouse-events-value/versions |
 | Prometheus: запросы и алерты | http://localhost:9096 |
-| Grafana: готовый dashboard Smart Warehouse | http://localhost:3006/d/warehouse/ |
+| Grafana: готовый dashboard Smart Warehouse | http://localhost:3006/d/warehouse-state/ |
 
 Grafana: логин `admin`, пароль `warehouse_local`. Порты привязаны к localhost. Это локальный учебный стенд без пользовательской авторизации. Необязательные настройки портов находятся в `.env.example`; копировать его для запуска не требуется.
 
