@@ -1,0 +1,15 @@
+groups:
+  - name: warehouse
+    rules:
+      - alert: WarehouseConsumerLagHigh
+        expr: sum(consumer_lag{job="warehouse-lag"}) > 5
+        for: 5s
+        labels: {severity: warning}
+        annotations:
+          summary: Warehouse consumer is more than 5 events behind
+      - alert: WarehouseConsumerDown
+        expr: up{job="warehouse-consumer"} == 0
+        for: 5s
+        labels: {severity: critical}
+        annotations:
+          summary: Warehouse consumer scrape is unavailable

@@ -1,0 +1,28 @@
+name: arch_HW6 — smart warehouse
+on:
+  push:
+    paths: ['arch_HW6/**', '.github/workflows/arch_HW6.yml']
+  pull_request:
+    paths: ['arch_HW6/**', '.github/workflows/arch_HW6.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    defaults:
+      run:
+        working-directory: arch_HW6
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Verify warehouse, Cassandra failover, replay, schema evolution and alerts
+        run: sh scripts/test.sh
+      - name: Upload container logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: arch-HW6-container-logs
+          path: /tmp/arch-hw6-test.log

@@ -1,0 +1,179 @@
+name: arch-hw6
+x-app: &app
+  image: arch-hw6:local
+  build: .
+  init: true
+x-cassandra: &cassandra
+  image: cassandra:4.1.8
+  environment: &cass-env
+    CASSANDRA_CLUSTER_NAME: warehouse-cluster
+    CASSANDRA_DC: dc1
+    CASSANDRA_RACK: rack1
+    CASSANDRA_ENDPOINT_SNITCH: GossipingPropertyFileSnitch
+    CASSANDRA_SEEDS: cassandra-1
+    CASSANDRA_NUM_TOKENS: 16
+    MAX_HEAP_SIZE: 512M
+    HEAP_NEWSIZE: 100M
+    JVM_EXTRA_OPTS: -Dcassandra.available_processors=2
+  healthcheck:
+    test: [CMD-SHELL, 'cqlsh -e "SELECT release_version FROM system.local" >/dev/null']
+    interval: 10s
+    timeout: 8s
+    start_period: 30s
+    retries: 45
+services:
+  kafka:
+    image: confluentinc/cp-kafka:7.8.0
+    environment:
+      CLUSTER_ID: MkU3OEVBNTcwNTJENDM2Qk
+      KAFKA_NODE_ID: 1
+      KAFKA_PROCESS_ROLES: broker,controller
+      KAFKA_CONTROLLER_QUORUM_VOTERS: 1@kafka:9093
+      KAFKA_LISTENERS: PLAINTEXT://0.0.0.0:9092,CONTROLLER://0.0.0.0:9093
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka:9092
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: CONTROLLER:PLAINTEXT,PLAINTEXT:PLAINTEXT
+      KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+      KAFKA_INTER_BROKER_LISTENER_NAME: PLAINTEXT
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
+      KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS: 0
+      KAFKA_HEAP_OPTS: -Xms256m -Xmx512m
+    volumes: [kafka-data:/var/lib/kafka/data]
+    healthcheck:
+      test: [CMD-SHELL, 'kafka-topics --bootstrap-server kafka:9092 --list >/dev/null']
+      interval: 5s
+      timeout: 5s
+      retries: 40
+  schema-registry:
+    image: confluentinc/cp-schema-registry:7.8.0
+    environment:
+      SCHEMA_REGISTRY_HOST_NAME: schema-registry
+      SCHEMA_REGISTRY_KAFKASTORE_BOOTSTRAP_SERVERS: kafka:9092
+      SCHEMA_REGISTRY_LISTENERS: http://0.0.0.0:8081
+      SCHEMA_REGISTRY_HEAP_OPTS: -Xms128m -Xmx256m
+    ports: ['127.0.0.1:${REGISTRY_PORT:-8089}:8081']
+    depends_on:
+      kafka: {condition: service_healthy}
+    healthcheck:
+      test: [CMD-SHELL, 'curl -fsS http://localhost:8081/subjects >/dev/null']
+      interval: 5s
+      timeout: 5s
+      retries: 40
+  cassandra-1:
+    <<: *cassandra
+    hostname: cassandra-1
+    volumes: [cassandra-1-data:/var/lib/cassandra]
+  cassandra-2:
+    <<: *cassandra
+    hostname: cassandra-2
+    environment:
+      <<: *cass-env
+      CASSANDRA_RACK: rack2
+    volumes: [cassandra-2-data:/var/lib/cassandra]
+    depends_on:
+      cassandra-1: {condition: service_healthy}
+  cassandra-3:
+    <<: *cassandra
+    hostname: cassandra-3
+    environment:
+      <<: *cass-env
+      CASSANDRA_RACK: rack3
+    volumes: [cassandra-3-data:/var/lib/cassandra]
+    depends_on:
+      cassandra-2: {condition: service_healthy}
+  bootstrap:
+    <<: *app
+    command: python -m app.bootstrap
+    depends_on:
+      kafka: {condition: service_healthy}
+      schema-registry: {condition: service_healthy}
+      cassandra-1: {condition: service_healthy}
+      cassandra-2: {condition: service_healthy}
+      cassandra-3: {condition: service_healthy}
+  wms:
+    <<: *app
+    command: uvicorn app.producer:app --host 0.0.0.0 --port 8080
+    environment:
+      FAULTS_ENABLED: ${FAULTS_ENABLED:-0}
+    ports: ['127.0.0.1:${WMS_PORT:-8087}:8080']
+    depends_on:
+      bootstrap: {condition: service_completed_successfully}
+    healthcheck:
+      test: [CMD, python, -c, 'import urllib.request; urllib.request.urlopen("http://localhost:8080/health",timeout=4)']
+      interval: 5s
+      timeout: 5s
+      retries: 30
+  consumer:
+    <<: *app
+    command: uvicorn app.consumer:app --host 0.0.0.0 --port 8080
+    restart: unless-stopped
+    environment:
+      FAULTS_ENABLED: ${FAULTS_ENABLED:-0}
+    ports: ['127.0.0.1:${CONSUMER_PORT:-8088}:8080']
+    depends_on:
+      bootstrap: {condition: service_completed_successfully}
+    healthcheck:
+      test: [CMD, python, -c, 'import urllib.request; urllib.request.urlopen("http://localhost:8080/health",timeout=6)']
+      interval: 5s
+      timeout: 7s
+      retries: 30
+  lag-exporter:
+    <<: *app
+    command: uvicorn app.lag_exporter:app --host 0.0.0.0 --port 8080
+    depends_on:
+      bootstrap: {condition: service_completed_successfully}
+    healthcheck:
+      test: [CMD, python, -c, 'import urllib.request; urllib.request.urlopen("http://localhost:8080/health")']
+      interval: 5s
+      timeout: 3s
+      retries: 30
+  generator:
+    <<: *app
+    command: python -m app.generator
+    environment:
+      GENERATOR_INTERVAL_SECONDS: ${GENERATOR_INTERVAL_SECONDS:-30}
+    depends_on:
+      wms: {condition: service_healthy}
+      consumer: {condition: service_healthy}
+  prometheus:
+    image: prom/prometheus:v3.2.1
+    command: ['--config.file=/etc/prometheus/prometheus.yml','--storage.tsdb.retention.time=7d']
+    ports: ['127.0.0.1:${PROMETHEUS_PORT:-9096}:9090']
+    volumes:
+      - ./monitoring/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - ./monitoring/alerts.yml:/etc/prometheus/alerts.yml:ro
+    depends_on:
+      lag-exporter: {condition: service_healthy}
+      consumer: {condition: service_healthy}
+    healthcheck:
+      test: [CMD-SHELL, 'wget -qO- http://localhost:9090/-/ready >/dev/null']
+      interval: 5s
+      timeout: 3s
+      retries: 30
+  grafana:
+    image: grafana/grafana:11.6.0
+    environment:
+      GF_SECURITY_ADMIN_USER: admin
+      GF_SECURITY_ADMIN_PASSWORD: warehouse_local
+      GF_USERS_ALLOW_SIGN_UP: 'false'
+    ports: ['127.0.0.1:${GRAFANA_PORT:-3006}:3000']
+    volumes:
+      - ./monitoring/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./monitoring/grafana/dashboards:/var/lib/grafana/dashboards:ro
+    depends_on:
+      prometheus: {condition: service_healthy}
+    healthcheck:
+      test: [CMD-SHELL, 'wget -qO- http://localhost:3000/api/health >/dev/null']
+      interval: 5s
+      timeout: 5s
+      retries: 30
+  tests:
+    <<: *app
+    profiles: [test]
+    command: python -m pytest -p no:cacheprovider -q -s tests
+volumes:
+  kafka-data:
+  cassandra-1-data:
+  cassandra-2-data:
+  cassandra-3-data:
